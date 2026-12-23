@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Room Shift Camera</title>
+<style>
+body{margin:0;background:#111;color:#fff;font-family:system-ui,sans-serif;overflow:hidden;touch-action:none}
+video,canvas{position:fixed;inset:0;width:100%;height:100%;object-fit:cover}
+#ui{position:fixed;left:0;right:0;bottom:0;padding:16px;display:flex;flex-wrap:wrap;gap:8px;justify-content:center}
+#msg{position:fixed;left:16px;right:16px;top:16px;background:#000a;padding:10px;border-radius:12px;text-align:center}
+button{border:0;border-radius:24px;padding:12px 18px;font-size:16px;background:#fff;color:#111}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<video id="video" autoplay playsinline muted></video>
+<div id="msg">Stand in the middle of your room, then tap Start.</div>
+<div id="ui">
+  <button id="start">Start</button>
+  <button data-t="medieval" hidden>Medieval</button>
+  <button data-t="blocks" hidden>Block World</button>
+  <button data-t="neon" hidden>Neon City</button>
+  <button id="see" hidden>See-through</button>
+</div>
+<script type="module">
+import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js';
+const $=id=>document.getElementById(id), say=t=>$('msg').textContent=t;
+const rnd=(a,b)=>a+Math.random()*(b-a);
+const fill=(g,c,x,y,w,h)=>{g.fillStyle=c;g.fillRect(x,y,w,h)};
+function tex(size,draw){const c=document.createElement('canvas');c.width=c.height=size;draw(c.getContext('2d'));
+  const t=new THREE.CanvasTexture(c);t.colorSpace=THREE.SRGBColorSpace;t.magFilter=THREE.NearestFilter;t.wrapS=t.wrapT=THREE.RepeatWrapping;return t}
+const THEMES={
+  medieval:{color:0xffa030,
+    wall:()=>tex(256,g=>{fill(g,'#2b2723',0,0,256,256);for(let y=0;y<8;y++)for(let x=-1;x<4;x++)fill(g,`hsl(30,12%,${rnd(26,42)}%)`,x*64+(y%2)*32+2,y*32+2,60,28)}),
+    floor:()=>tex(256,g=>{for(let x=0;x<8;x++)fill(g,`hsl(25,45%,${rnd(16,28)}%)`,x*32,0,31,256)}),
+    view:g=>{fill(g,'#ffb060',0,0,256,256);fill(g,'#2c2433',30,150,200,106);for(const x of[30,110,200])fill(g,'#2c2433',x,100,30,60);fill(g,'#23150c',124,0,8,256);fill(g,'#23150c',0,124,256,8)}},
+  blocks:{color:0x50ff60,
+    wall:()=>tex(16,g=>{for(let y=0;y<16;y++)for(let x=0;x<16;x++)fill(g,`hsl(30,50%,${y%4==3?18:rnd(32,44)}%)`,x,y,1,1)}),
+    floor:()=>tex(16,g=>{for(let y=0;y<16;y++)for(let x=0;x<16;x++)fill(g,`hsl(100,45%,${rnd(28,46)}%)`,x,y,1,1)}),
+    view:g=>{fill(g,'#8fd0ff',0,0,256,256);fill(g,'#fff',40,40,80,24);for(let x=0;x<256;x+=16){const h=Math.round(rnd(4,8))*16;fill(g,'#4a9a3a',x,256-h,16,16);fill(g,'#7a5030',x,272-h,16,h)}}},
+  neon:{color:0xff30d0,
+    wall:()=>tex(256,g=>{fill(g,'#12101c',0,0,256,256);for(let x=0;x<256;x+=32)fill(g,'#1d1a2e',x,0,28,256);fill(g,'#ff30d0',0,200,256,4);fill(g,'#20e0ff',0,56,256,3)}),
+    floor:()=>tex(128,g=>{fill(g,'#080a12',0,0,128,128);g.strokeStyle='#20e0ff';g.lineWidth=2;g.strokeRect(0,0,128,128)}),
+    view:g=>{fill(g,'#0a0a24',0,0,256,256);for(let x=0;x<256;x+=34){const h=rnd(80,230);fill(g,'#15152e',x,256-h,30,h);
+      for(let y=262-h;y<250;y+=12)for(let i=4;i<26;i+=8)if(Math.random()>.55)fill(g,'#ffd070',x+i,y,4,6)}}}
+};
+
+const renderer=new THREE.WebGLRenderer({antialias:true,alpha:true});
+renderer.setPixelRatio(Math.min(devicePixelRatio,2));renderer.setSize(innerWidth,innerHeight);
+$('video').after(renderer.domElement);
+const scene=new THREE.Scene(), camera=new THREE.PerspectiveCamera(70,innerWidth/innerHeight,0.05,30);
+const room=new THREE.Group(), cubes=new THREE.Group(), orb=new THREE.Group();scene.add(room,cubes,orb);
+const glow=new THREE.MeshBasicMaterial({color:0xffa030,transparent:true,opacity:0.8});
+orb.add(new THREE.Mesh(new THREE.SphereGeometry(0.09,32,16),glow));
+const ring=new THREE.Mesh(new THREE.TorusGeometry(0.15,0.004,8,64),glow);orb.add(ring);
+orb.position.set(0,0,-1.2);orb.visible=false;
+let theme='medieval', opacity=0.75, born=0, started=false;
+
+// the phone sits 1.4 m above the floor, in the middle of a 4 x 4 m room
+function panel(w,h,map,pos,rx,ry,delay){
+  const m=new THREE.Mesh(new THREE.PlaneGeometry(w,h),new THREE.MeshBasicMaterial({map,side:THREE.DoubleSide,transparent:true,opacity}));
+  m.position.set(...pos);m.rotation.set(rx,ry,0,'YXZ');m.userData.delay=delay;m.scale.setScalar(0.001);room.add(m);
+}
+function build(){
+  for(const g of[room,cubes])while(g.children.length){const m=g.children.pop();m.geometry.dispose();m.material.map?.dispose();m.material.dispose()}
+  born=performance.now();
+  const t=THEMES[theme], wall=t.wall(), floor=t.floor();
+  const T=0.5;
+  for(let i=0;i<4;i++){
+    const a=i*Math.PI/2, spin=new THREE.Vector3(0,1,0);
+    for(let c=0;c<8;c++)for(let r=0;r<5;r++){
+      const map=wall.clone();map.repeat.set(0.25,0.25);map.offset.set(c*0.25,r*0.25);
+      const p=new THREE.Vector3(-1.75+c*T,-1.15+r*T,-2).applyAxisAngle(spin,a);
+      panel(T,T,map,p.toArray(),0,a,r*200+rnd(0,250));
+    }
+  }
+  for(let x=0;x<8;x++)for(let z=0;z<8;z++){const map=floor.clone();map.repeat.set(0.25,0.25);map.offset.set(x*0.25,z*0.25);
+    panel(T,T,map,[-1.75+x*T,-1.4,-1.75+z*T],-Math.PI/2,0,rnd(0,500))}
+  panel(1.4,1,tex(256,t.view),[0,0.1,-1.98],0,0,1500);
+  const geo=new THREE.BoxGeometry(0.04,0.04,0.04);
+  for(let i=0;i<150;i++){const m=new THREE.Mesh(geo.clone(),new THREE.MeshBasicMaterial({color:t.color}));
+    m.position.set(rnd(-1.8,1.8),rnd(-1.4,0.8),rnd(-1.8,1.8));cubes.add(m)}
+  glow.color.set(t.color);
+}
+
+// ---------- looking around: motion sensor, or drag if the phone has none ----------
+let sensor=null, yaw=0, pitch=0, last=null;
+addEventListener('deviceorientation',e=>{if(e.alpha!==null)sensor=e});
+addEventListener('pointerdown',e=>last=[e.clientX,e.clientY]);
+addEventListener('pointerup',()=>last=null);
+addEventListener('pointermove',e=>{if(!last)return;yaw+=(e.clientX-last[0])*0.005;pitch=Math.max(-1.4,Math.min(1.4,pitch+(e.clientY-last[1])*0.005));last=[e.clientX,e.clientY]});
+const euler=new THREE.Euler(), flat=new THREE.Quaternion(-Math.SQRT1_2,0,0,Math.SQRT1_2), turn=new THREE.Quaternion(), up=new THREE.Vector3(0,1,0);
+let offset=null;
+function look(){
+  if(!sensor){camera.rotation.set(pitch,yaw,0,'YXZ');return}
+  const d=THREE.MathUtils.degToRad;
+  if(offset===null)offset=-d(sensor.alpha); // start facing the window
+  euler.set(d(sensor.beta),d(sensor.alpha),-d(sensor.gamma),'YXZ');
+  camera.quaternion.setFromEuler(euler).multiply(flat).premultiply(turn.setFromAxisAngle(up,offset+yaw));
+}
+
+$('start').onclick=async()=>{
+  try{$('video').srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment'}})}
+  catch(e){say('Camera blocked: allow it in Chrome settings, then reload.');return}
+  started=true;offset=null;orb.visible=true;build();
+  $('start').hidden=true;document.querySelectorAll('[data-t],#see').forEach(b=>b.hidden=false);
+  say('Turn around slowly. No movement? Drag the screen.');
+};
+document.querySelectorAll('[data-t]').forEach(b=>b.onclick=()=>{theme=b.dataset.t;build()});
+$('see').onclick=()=>{opacity=opacity>0.6?0.4:0.75;room.children.forEach(m=>m.material.opacity=opacity)};
+
+renderer.setAnimationLoop(time=>{
+  if(started)look();
+  const age=performance.now()-born;
+  for(const m of room.children)m.scale.setScalar(Math.max(0.001,Math.min(1,(age-m.userData.delay)/350)));
+  for(const c of cubes.children){c.position.y+=0.006;c.rotation.x+=0.04}
+  cubes.visible=age<2500;
+  ring.rotation.x=time*0.002;ring.rotation.y=time*0.0013;
+  renderer.render(scene,camera);
+});
+</script>
+</body>
+</html>

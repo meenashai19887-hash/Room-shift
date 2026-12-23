@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Room Shift AR</title>
+<style>
+body{margin:0;font-family:system-ui,sans-serif;color:#fff;background:#111}
+#ui{position:fixed;inset:0;display:flex;flex-direction:column;justify-content:space-between;padding:16px;box-sizing:border-box;pointer-events:none}
+#msg{background:#000a;padding:10px 14px;border-radius:12px;text-align:center}
+.row{display:flex;flex-wrap:wrap;gap:8px;justify-content:center}
+button{pointer-events:auto;border:0;border-radius:24px;padding:12px 18px;font-size:16px;background:#fff;color:#111}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<div id="ui">
+  <div id="msg">Room Shift AR: turn your room into another world.</div>
+  <div>
+    <div class="row" id="themes" hidden>
+      <button data-t="medieval">Medieval</button><button data-t="blocks">Block World</button><button data-t="neon">Neon City</button>
+    </div><br>
+    <div class="row">
+      <button id="start">Start AR</button>
+      <button id="undo" hidden>Undo</button>
+      <button id="done" hidden>Build room</button>
+      <button id="see" hidden>See-through</button>
+      <button id="reset" hidden>Reset</button>
+    </div>
+  </div>
+</div>
+<script type="module">
+import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js';
+const $=id=>document.getElementById(id), say=t=>$('msg').textContent=t;
+const H=2.5, TILE=0.3;
+
+const renderer=new THREE.WebGLRenderer({antialias:true,alpha:true});
+renderer.setPixelRatio(Math.min(devicePixelRatio,2));
+renderer.setSize(innerWidth,innerHeight);
+renderer.xr.enabled=true;
+document.body.prepend(renderer.domElement);
+const scene=new THREE.Scene(), camera=new THREE.PerspectiveCamera(70,innerWidth/innerHeight,0.01,50);
+
+const reticle=new THREE.Mesh(new THREE.RingGeometry(0.07,0.09,32).rotateX(-Math.PI/2),new THREE.MeshBasicMaterial({color:0xffffff}));
+reticle.matrixAutoUpdate=false; reticle.visible=false; scene.add(reticle);
+const marks=new THREE.Group(), room=new THREE.Group(), cubes=new THREE.Group();
+scene.add(marks,room,cubes);
+let corners=[], built=false, theme='medieval', opacity=0.95, hitSource=null, born=0;
+
+// ---------- textures, all drawn in code ----------
+function canvas(w,h,draw){const c=document.createElement('canvas');c.width=w;c.height=h;draw(c.getContext('2d'),w,h);
+  const t=new THREE.CanvasTexture(c);t.colorSpace=THREE.SRGBColorSpace;t.wrapS=t.wrapT=THREE.RepeatWrapping;t.magFilter=THREE.NearestFilter;return t}
+const rnd=(a,b)=>a+Math.random()*(b-a);
+const fill=(g,c,x,y,w,h)=>{g.fillStyle=c;g.fillRect(x,y,w,h)};
+const THEMES={
+  medieval:{color:0xffa030,
+    wall:()=>canvas(256,256,g=>{fill(g,'#2b2723',0,0,256,256);for(let y=0;y<8;y++)for(let x=-1;x<4;x++)fill(g,`hsl(30,12%,${rnd(26,42)}%)`,x*64+(y%2)*32+2,y*32+2,60,28)}),
+    floor:()=>canvas(256,256,g=>{for(let x=0;x<8;x++){fill(g,`hsl(25,45%,${rnd(16,28)}%)`,x*32,0,31,256);fill(g,'#140c06',x*32,rnd(0,250),31,3)}}),
+    view:g=>{const s=g.createLinearGradient(0,0,0,256);s.addColorStop(0,'#3a4a8c');s.addColorStop(1,'#ffb060');fill(g,s,0,0,256,256);
+      fill(g,'#2c2433',30,150,200,106);for(const x of[30,110,200])fill(g,'#2c2433',x,100,30,60);for(let x=0;x<=256;x+=64)fill(g,'#23150c',x-4,0,8,256);fill(g,'#23150c',0,124,256,8)}},
+  blocks:{color:0x50ff60,
+    wall:()=>canvas(16,16,g=>{for(let y=0;y<16;y++)for(let x=0;x<16;x++)fill(g,`hsl(30,50%,${y%4==3?18:rnd(32,44)}%)`,x,y,1,1)}),
+    floor:()=>canvas(16,16,g=>{for(let y=0;y<16;y++)for(let x=0;x<16;x++)fill(g,`hsl(100,45%,${rnd(28,46)}%)`,x,y,1,1)}),
+    view:g=>{fill(g,'#8fd0ff',0,0,256,256);fill(g,'#fff',40,40,80,24);fill(g,'#ffe860',180,30,40,40);
+      for(let x=0;x<256;x+=16){const h=Math.round(rnd(4,8))*16;fill(g,'#4a9a3a',x,256-h,16,16);fill(g,'#7a5030',x,272-h,16,h)}}},
+  neon:{color:0xff30d0,
+    wall:()=>canvas(256,256,g=>{fill(g,'#12101c',0,0,256,256);for(let x=0;x<256;x+=32)fill(g,'#1d1a2e',x,0,28,256);fill(g,'#ff30d0',0,200,256,4);fill(g,'#20e0ff',0,56,256,3)}),
+    floor:()=>canvas(128,128,g=>{fill(g,'#080a12',0,0,128,128);g.strokeStyle='#20e0ff';g.lineWidth=2;g.strokeRect(0,0,128,128)}),
+    view:g=>{fill(g,'#0a0a24',0,0,256,256);for(let x=0;x<256;x+=34){const h=rnd(80,230);fill(g,'#15152e',x,256-h,30,h);
+      for(let y=262-h;y<250;y+=12)for(let i=4;i<26;i+=8)if(Math.random()>.55)fill(g,Math.random()>.5?'#ffd070':'#50e0ff',x+i,y,4,6)}}}
+};
+
+// ---------- room ----------
+function clear(g){while(g.children.length){const m=g.children.pop();m.geometry?.dispose();m.material?.map?.dispose();m.material?.dispose()}}
+function inside(x,z){let r=false;for(let i=0,j=corners.length-1;i<corners.length;j=i++){const a=corners[i],b=corners[j];
+  if((a.z>z)!=(b.z>z)&&x<(b.x-a.x)*(z-a.z)/(b.z-a.z)+a.x)r=!r}return r}
+// one tile = 4 corner points; UVs are in metres so the texture flows across tiles
+function tile(pts,uvs,mat,delay){
+  const centre=pts.reduce((s,p)=>s.add(p),new THREE.Vector3()).multiplyScalar(0.25);
+  const g=new THREE.BufferGeometry().setFromPoints(pts.map(p=>p.clone().sub(centre)));
+  g.setAttribute('uv',new THREE.Float32BufferAttribute(uvs.flat(),2));g.setIndex([0,1,2,0,2,3]);
+  const m=new THREE.Mesh(g,mat);m.position.copy(centre);m.scale.setScalar(0.001);m.userData.delay=delay;room.add(m);
+}
+function build(){
+  clear(room);born=performance.now();
+  const t=THEMES[theme], y0=corners[0].y;
+  const mat=map=>new THREE.MeshBasicMaterial({map,side:THREE.DoubleSide,transparent:true,opacity});
+  const wall=mat(t.wall()), floor=mat(t.floor());
+  const V=(x,y,z)=>new THREE.Vector3(x,y,z);
+  const xs=corners.map(c=>c.x), zs=corners.map(c=>c.z);
+  for(let x=Math.min(...xs);x<Math.max(...xs);x+=TILE)for(let z=Math.min(...zs);z<Math.max(...zs);z+=TILE)
+    if(inside(x+TILE/2,z+TILE/2)){const q=[[x,z],[x+TILE,z],[x+TILE,z+TILE],[x,z+TILE]];
+      tile(q.map(p=>V(p[0],y0+0.005,p[1])),q,floor,rnd(0,600))}
+  let longest=null;
+  corners.forEach((a,i)=>{
+    const b=corners[(i+1)%corners.length], len=Math.hypot(b.x-a.x,b.z-a.z), n=Math.max(1,Math.ceil(len/TILE)), rows=Math.ceil(H/TILE);
+    if(!longest||len>longest.len)longest={a,b,len};
+    for(let c=0;c<n;c++)for(let r=0;r<rows;r++){
+      const u0=c/n,u1=(c+1)/n,h0=r*H/rows,h1=(r+1)*H/rows, P=(u,h)=>V(a.x+(b.x-a.x)*u,y0+h,a.z+(b.z-a.z)*u);
+      tile([P(u0,h0),P(u1,h0),P(u1,h1),P(u0,h1)],[[u0*len,h0],[u1*len,h0],[u1*len,h1],[u0*len,h1]],wall,500+r*220+rnd(0,250))}
+  });
+  // window on the longest wall, nudged into the room
+  const {a,b,len}=longest, w=Math.min(1.4,len*0.6);
+  const mid=V((a.x+b.x)/2,y0+1.45,(a.z+b.z)/2);
+  let nx=-(b.z-a.z)/len, nz=(b.x-a.x)/len;
+  if(!inside(mid.x+nx*0.05,mid.z+nz*0.05)){nx=-nx;nz=-nz}
+  const win=new THREE.Mesh(new THREE.PlaneGeometry(w,w*0.75),new THREE.MeshBasicMaterial({map:canvas(256,256,t.view)}));
+  win.position.set(mid.x+nx*0.02,mid.y,mid.z+nz*0.02);win.lookAt(win.position.x+nx,mid.y,win.position.z+nz);
+  win.scale.setScalar(0.001);win.userData.delay=2400;room.add(win);
+  burst(t.color);
+}
+function burst(color){
+  clear(cubes);
+  const mat=new THREE.MeshBasicMaterial({color}), geo=new THREE.BoxGeometry(0.035,0.035,0.035);
+  const cx=corners.reduce((s,c)=>s+c.x,0)/corners.length, cz=corners.reduce((s,c)=>s+c.z,0)/corners.length;
+  for(let i=0;i<220;i++){const m=new THREE.Mesh(geo.clone(),mat.clone());m.position.set(cx+rnd(-1.8,1.8),corners[0].y+rnd(0,H),cz+rnd(-1.8,1.8));
+    m.userData.v=rnd(0.1,0.6);cubes.add(m)}
+}
+
+// ---------- orb (tap it to switch world) ----------
+const orb=new THREE.Group();orb.visible=false;scene.add(orb);
+const glow=new THREE.MeshBasicMaterial({color:0x40ffd0,transparent:true,opacity:0.7});
+orb.add(new THREE.Mesh(new THREE.SphereGeometry(0.09,32,16),glow));
+const rings=[0,1,2].map(i=>{const r=new THREE.Mesh(new THREE.TorusGeometry(0.13+i*0.022,0.003,8,64),glow);r.rotation.set(i,i*2,0);orb.add(r);return r});
+function setTheme(name){theme=name;glow.color.set(THEMES[name].color);if(built)build()}
+
+// ---------- input ----------
+const ray=new THREE.Raycaster(), controller=renderer.xr.getController(0);scene.add(controller);
+controller.addEventListener('select',()=>{
+  if(built){
+    ray.ray.origin.setFromMatrixPosition(controller.matrixWorld);
+    ray.ray.direction.set(0,0,-1).transformDirection(controller.matrixWorld);
+    if(ray.intersectObjects(orb.children).length){const k=Object.keys(THEMES);setTheme(k[(k.indexOf(theme)+1)%k.length])}
+    return;
+  }
+  if(!reticle.visible)return;
+  const p=new THREE.Vector3().setFromMatrixPosition(reticle.matrix);
+  if(corners.length)p.y=corners[0].y;
+  corners.push(p);
+  const dot=new THREE.Mesh(new THREE.CylinderGeometry(0.03,0.03,0.3),new THREE.MeshBasicMaterial({color:0x40ffd0}));
+  dot.position.copy(p).y+=0.15;marks.add(dot);refresh();
+});
+function refresh(){
+  $('undo').hidden=built||!corners.length;$('done').hidden=built||corners.length<3;
+  $('themes').hidden=$('see').hidden=!built;
+  if(!built)say(`Point at the floor where two walls meet, then tap. Corners: ${corners.length}. Go round in order.`);
+}
+$('undo').onclick=()=>{corners.pop();marks.remove(marks.children.at(-1));refresh()};
+$('done').onclick=()=>{built=true;clear(marks);reticle.visible=false;
+  const c=corners.reduce((s,p)=>s.add(p),new THREE.Vector3()).divideScalar(corners.length);
+  orb.position.set(c.x,c.y+1.2,c.z);orb.visible=true;build();refresh();say('Pick a world, or tap the orb.')};
+$('reset').onclick=()=>{built=false;corners=[];clear(room);clear(marks);clear(cubes);orb.visible=false;refresh()};
+$('see').onclick=()=>{opacity=opacity>0.7?0.5:0.95;room.children.forEach(m=>{if(m.material.transparent)m.material.opacity=opacity})};
+document.querySelectorAll('[data-t]').forEach(b=>b.onclick=()=>setTheme(b.dataset.t));
+// stop button taps from also counting as room taps
+document.querySelectorAll('button').forEach(b=>b.addEventListener('beforexrselect',e=>e.preventDefault()));
+
+// ---------- AR session ----------
+$('start').onclick=async()=>{
+  try{
+    const session=await navigator.xr.requestSession('immersive-ar',{requiredFeatures:['hit-test','dom-overlay'],domOverlay:{root:$('ui')}});
+    renderer.xr.setReferenceSpaceType('local');
+    await renderer.xr.setSession(session);
+    const viewer=await session.requestReferenceSpace('viewer');
+    hitSource=await session.requestHitTestSource({space:viewer});
+    $('start').hidden=true;$('reset').hidden=false;$('reset').onclick();
+    session.addEventListener('end',()=>{$('reset').onclick();hitSource=null;$('start').hidden=false;$('reset').hidden=$('undo').hidden=true;say('AR closed.')});
+  }catch(e){say('Could not start AR: '+e.message)}
+};
+if(!navigator.xr||!(await navigator.xr.isSessionSupported('immersive-ar').catch(()=>false))){
+  $('start').hidden=true;say('AR is not available here. Open this page in Chrome on an ARCore phone, from an https:// link.');
+}
+
+let last=0;
+renderer.setAnimationLoop((time,frame)=>{
+  const dt=Math.min(0.05,(time-last)/1000);last=time;
+  if(frame&&hitSource&&!built){
+    reticle.visible=false;
+    const hit=frame.getHitTestResults(hitSource)[0];
+    if(hit){const m=hit.getPose(renderer.xr.getReferenceSpace()).transform.matrix;
+      if(m[5]>0.9){reticle.visible=true;reticle.matrix.fromArray(m)}}  // horizontal surfaces only
+  }
+  const age=performance.now()-born;
+  for(const m of room.children)m.scale.setScalar(Math.max(0.001,Math.min(1,(age-m.userData.delay)/350)));
+  for(const c of cubes.children){c.position.y+=c.userData.v*dt;c.rotation.x+=dt*2;c.rotation.y+=dt}
+  if(cubes.children.length&&age>3500)clear(cubes);
+  rings.forEach((r,i)=>{r.rotation.x+=dt*(i+1)*0.6;r.rotation.y+=dt*0.8});
+  renderer.render(scene,camera);
+});
+</script>
+</body>
+</html>
